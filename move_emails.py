@@ -1,148 +1,184 @@
 from playwright.sync_api import sync_playwright
+import tkinter as tk
+from tkinter import simpledialog, messagebox
+import threading
 
-# ================= CONFIGURAÇÕES =================
 URL_LOGIN = "https://email.uolhost.com.br/"
-
-NOME_PASTA_DESTINO = "Emails_Antigos_2024"
 
 SELETOR_CHECKBOX_TODOS = "label.check-all.checkbox-ui[ng-click='toggleSelectionAll()']"
 SELETOR_BOTAO_MOVER = "span[ng-click*='onMoveToFolder']"
+SELETOR_LINHA_EMAIL = "tr[ng-repeat*='message in']"
+SELETOR_CHECKBOX_EMAIL = "label.checkbox-ui"
 
 SELETOR_ORGANIZAR = "span.title-menu:has-text('Organizar')"
 SELETOR_ANTIGOS_INICIO = "label[ng-click*=\"onOrderBy(orderTerm, 'ASC')\"]"
 
-SELETOR_CRIAR_NOVA_PASTA = "span.fc-folder-item-text:has-text('Criar nova pasta')"
-SELETOR_INPUT_NOME_PASTA = "input#filter-name"
-SELETOR_BOTAO_CRIAR_PASTA = "button[ng-click*='saveNewFolder']"
-# =================================================
+# ---------------- CONTROLE ----------------
+PARAR_PROCESSO = False
 
 
-def criar_pasta(page):
-    try:
-        print("📁 Abrindo tela de criação de pasta...")
+# ---------------- POPUPS ----------------
 
-        # Garante estabilidade
-        page.wait_for_load_state("networkidle", timeout=15000)
-
-        # Abre "Criar nova pasta"
-        criar = page.locator(
-            "span.fc-folder-item-text",
-            has_text="Criar nova pasta"
-        ).first
-
-        criar.wait_for(state="visible", timeout=15000)
-        criar.scroll_into_view_if_needed()
-        criar.click()
-
-        # Aguarda o input
-        input_nome = page.locator("#filter-name").first
-        input_nome.wait_for(state="visible", timeout=15000)
-
-        print("✍️ Digite o nome da pasta no site")
-        input("➡️ Depois pressione ENTER aqui no terminal")
-
-        # CAPTURA O TEXTO DIGITADO
-        nome_pasta = input_nome.input_value().strip()
-
-        if not nome_pasta:
-            print("🛑 Nome da pasta vazio")
-            return None
-
-        print(f"📌 Nome da pasta capturado: {nome_pasta}")
-
-        # NÃO CLICA EM NADA
-        return nome_pasta
-
-    except Exception as e:
-        print(f"❌ Erro ao capturar nome da pasta: {e}")
-        return None
+def popup_nome_pasta():
+    root = tk.Tk()
+    root.withdraw()
+    nome = simpledialog.askstring(
+        "Mover emails",
+        "Nome da pasta destino:"
+    )
+    root.destroy()
+    return nome
 
 
-def selecionar_emails(page):
-    try:
-        checkbox = page.locator(SELETOR_CHECKBOX_TODOS).first
-        checkbox.wait_for(timeout=5000)
+def aguardar_login():
+    root = tk.Tk()
+    root.withdraw()
+    messagebox.showinfo(
+        "Login necessário",
+        "Faça login no Webmail UOL,\n"
+        "abra a Caixa de Entrada\n"
+        "e clique em OK para continuar."
+    )
+    root.destroy()
 
+
+def popup_parar():
+    global PARAR_PROCESSO
+
+    root = tk.Tk()
+    root.title("Controle do Processo")
+    root.geometry("300x140")
+    root.resizable(False, False)
+
+    tk.Label(
+        root,
+        text="Movendo emails...\nClique abaixo para parar",
+        pady=10
+    ).pack()
+
+    def parar():
+        global PARAR_PROCESSO
+        PARAR_PROCESSO = True
+        root.destroy()
+
+    tk.Button(
+        root,
+        text="PARAR PROCESSO",
+        bg="red",
+        fg="white",
+        font=("Arial", 10, "bold"),
+        command=parar
+    ).pack(pady=10)
+
+    root.mainloop()
+
+
+# ---------------- FUNÇÕES ----------------
+
+def organizar_antigos_no_inicio(page):
+    page.wait_for_selector(SELETOR_ORGANIZAR, timeout=120000)
+    page.locator(SELETOR_ORGANIZAR).first.click()
+
+    page.wait_for_selector(SELETOR_ANTIGOS_INICIO, timeout=10000)
+    page.locator(SELETOR_ANTIGOS_INICIO).first.click()
+
+    page.wait_for_timeout(3000)
+
+
+def selecionar_100(page):
+    linhas = page.locator(SELETOR_LINHA_EMAIL).all()
+
+    for i, linha in enumerate(linhas):
+        checkbox = linha.locator(SELETOR_CHECKBOX_EMAIL).first
+        checkbox.scroll_into_view_if_needed()
         classe = checkbox.get_attribute("class") or ""
-        if "icon-fc_check_box_pressionado2" not in classe:
-            checkbox.scroll_into_view_if_needed()
+
+        if i < 100 and "pressionado" not in classe:
             checkbox.click()
-            page.wait_for_timeout(2000)
+        elif i >= 100 and "pressionado" in classe:
+            checkbox.click()
 
-        print("✅ Emails selecionados")
-        return True
+    page.wait_for_timeout(1000)
 
-    except Exception as e:
-        print(f"❌ Erro ao selecionar: {e}")
+
+def clicar_mover(page):
+    page.locator(SELETOR_BOTAO_MOVER).first.click()
+    page.wait_for_timeout(800)
+
+
+def mover_para_pasta(page, nome):
+    qtd_emails = page.evaluate("""
+        () => {
+            const entrada = document.querySelector(
+                "li[ng-repeat*='INBOX'] span.fc-folder-item-text + span"
+            );
+            if (!entrada) return null;
+            return parseInt(entrada.innerText.trim(), 10);
+        }
+    """)
+
+    if qtd_emails is not None and qtd_emails <= 200:
+        print(f"⏸ Parando automaticamente: restam {qtd_emails} emails")
         return False
 
+    page.wait_for_selector(
+        "span[ng-click^='moveToFolder']",
+        timeout=10000
+    )
 
-def clicar_botao_mover(page):
-    try:
-        botao = page.locator(SELETOR_BOTAO_MOVER).first
-        botao.wait_for(timeout=5000)
-        botao.scroll_into_view_if_needed()
+    pasta = page.locator(
+        "span[ng-click^='moveToFolder']",
+        has_text=nome
+    ).first
 
-        try:
-            botao.click(timeout=3000)
-        except:
-            page.evaluate("""
-                () => {
-                    const el = document.querySelector("span[ng-click*='onMoveToFolder']");
-                    if (el) el.click();
-                }
-            """)
+    pasta.scroll_into_view_if_needed()
+    pasta.click()
 
-        print("✅ Botão Mover clicado")
-        return True
+    page.wait_for_timeout(4000)
+    return True
 
-    except Exception as e:
-        print(f"❌ Erro ao clicar Mover: {e}")
-        return False
 
+# ---------------- MAIN ----------------
 
 def main():
+    global PARAR_PROCESSO
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=False)
         page = browser.new_page()
         page.goto(URL_LOGIN)
 
-        print("🚀 Faça login manualmente")
-        print("➡️ Abra a caixa de entrada")
-        print("➡️ Pressione ENTER")
-        input()
+        aguardar_login()
+        organizar_antigos_no_inicio(page)
 
-        # 🔹 Criar pasta e capturar nome
-        pasta_destino = criar_pasta(page)
-
-        if not pasta_destino:
-            print("🛑 Falha ao criar pasta. Encerrando.")
-            browser.close()
+        pasta = popup_nome_pasta()
+        if not pasta:
+            print("Nenhuma pasta informada. Encerrando.")
             return
 
-        # 🔹 Organizar: Antigos no início
-        if not organizar_antigos_no_inicio(page):
-            print("🛑 Falha ao organizar")
-            browser.close()
-            return
+        # 🔴 Abre o popup de PARAR em paralelo
+        threading.Thread(target=popup_parar, daemon=True).start()
 
-        # 🔹 Selecionar emails
-        if not selecionar_emails(page):
-            print("🛑 Falha ao selecionar")
-            browser.close()
-            return
+        while True:
+            if PARAR_PROCESSO:
+                print("🛑 Processo interrompido pelo usuário.")
+                break
 
-        # 🔹 Clicar botão mover
-        if not clicar_botao_mover(page):
-            print("🛑 Falha ao mover")
-            browser.close()
-            return
+            page.locator(SELETOR_CHECKBOX_TODOS).first.click()
+            page.wait_for_timeout(1500)
 
-        print("🎯 Pronto para escolher a pasta destino")
-        print("➡️ Pressione ENTER para sair")
-        input()
+            selecionar_100(page)
+            clicar_mover(page)
 
-        browser.close()
+            if not mover_para_pasta(page, pasta):
+                print("Processo finalizado com sucesso.")
+                break
+
+            if PARAR_PROCESSO:
+                print("🛑 Processo interrompido pelo usuário.")
+                break
+
+            page.wait_for_timeout(5000)
 
 
 if __name__ == "__main__":
